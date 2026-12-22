@@ -143,15 +143,15 @@ do
   M.open(key_ctx("app"))
   local cmd = fake:commands()[1]
   t.check("passes each pattern to the script",
-    cmd and t.same_list(cmd.argv, { SCRIPT, "--work-dir", WORK, "--current", "app",
-      "--exclude", "*.worktree", "--exclude", "old", "--list" }), cmd and t.show(cmd.argv))
+    cmd and t.same_list(cmd.argv, { SCRIPT, "--work-dir", WORK,
+      "--exclude", "*.worktree", "--exclude", "old", "--current", "app", "--list" }), cmd and t.show(cmd.argv))
 end
 
 do
   local M = fresh{ exclude = "*.worktree", picker = "float" }
   M.open(key_ctx("app"))
   t.check("takes a single pattern, and passes it to the float",
-    t.same_list(float_args(), { "--work-dir", WORK, "--current", "app", "--exclude", "*.worktree" }),
+    t.same_list(float_args(), { "--work-dir", WORK, "--exclude", "*.worktree", "--current", "app" }),
     t.show(float_args() or {}))
 end
 
@@ -208,6 +208,70 @@ do
   local err = t.error_of(M.open, key_ctx())
   t.check("a missing work_dir is an error, before listing",
     err and err:find("work_dir is not a directory: " .. WORK, 1, true) and #fake:commands() == 0, err)
+end
+
+--------------------------------------------------------------------------------
+t.section("several work dirs")
+--------------------------------------------------------------------------------
+
+local CLIENTS = HOME .. "/clients"
+local SITE = CLIENTS .. "/acme/site"
+
+do
+  local M = fresh{ work_dirs = { "~/work", { "~/clients/", depth = 1 } } }
+  M.open(key_ctx("app"))
+  local cmd = fake:commands()[1]
+  t.check("work_dirs are normalised, each with its depth",
+    #M.options.work_dirs == 2 and M.options.work_dirs[1].path == WORK and M.options.work_dirs[1].depth == 0
+      and M.options.work_dirs[2].path == CLIENTS and M.options.work_dirs[2].depth == 1
+      and M.options.work_dir == WORK and #fake:warnings() == 0, t.show(fake:warnings()))
+  t.check("each is passed to the script, with --depth when it has one",
+    cmd and t.same_list(cmd.argv, { SCRIPT, "--work-dir", WORK, "--work-dir", CLIENTS, "--depth", "1",
+      "--current", "app", "--list" }), cmd and t.show(cmd.argv))
+  t.check("titles show ~ paths when there are several",
+    t.same_list(item_field("title"), { "~/work/api/api-fe", "~/work/app", "~/work/api" }), t.show(item_field("title")))
+end
+
+do
+  local M = fresh{ work_dirs = { { path = "~/clients", depth = 1 } }, picker = "float" }
+  M.open(key_ctx("app"))
+  t.check("the float gets the same work dir arguments",
+    t.same_list(float_args(), { "--work-dir", CLIENTS, "--depth", "1", "--current", "app" }), t.show(float_args() or {}))
+end
+
+do
+  local M = fresh{ work_dirs = { "~/clients", "~/work" } }
+  listing.dirs = {}
+  M.open(key_ctx())
+  t.check("a missing work dir is fine while another exists",
+    question() and question().placeholder == "Nothing under ~/clients, ~/work", question() and question().placeholder)
+end
+
+do
+  local M = fresh{ work_dirs = { "~/clients", "~/nowhere" } }
+  local err = t.error_of(M.open, key_ctx())
+  t.check("with none of them a directory, an error naming them",
+    err and err:find("none of work_dirs is a directory: ~/clients, ~/nowhere", 1, true), err)
+end
+
+do
+  local M = fresh{ work_dirs = { "~/work", { "~/clients", depth = -1 }, { depth = 2 }, 7 } }
+  t.check("bad entries are ignored with a warning each",
+    #M.options.work_dirs == 1 and M.options.work_dirs[1].path == WORK and #fake:warnings() == 3,
+    t.show(fake:warnings()))
+end
+
+do
+  local M = fresh{ work_dirs = { "~/clients", depth = 1 } }
+  t.check("one entry given without its list is taken as the list",
+    #M.options.work_dirs == 1 and M.options.work_dirs[1].path == CLIENTS and M.options.work_dirs[1].depth == 1)
+end
+
+do
+  local M = fresh{ work_dirs = { "~/clients", { "~/work", depth = 1 } } }
+  fake.dirs[SITE] = true
+  local result = M.go({ origin = "key", session_id = fake:add_session("home") }, "acme/site")
+  t.check("sessionizer_go finds a relative name under any work dir", result.path == SITE, result.path)
 end
 
 --------------------------------------------------------------------------------

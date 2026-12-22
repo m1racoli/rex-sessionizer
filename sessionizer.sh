@@ -3,11 +3,20 @@
 # rex-sessionizer picker. Started by init.lua in a floating terminal; see
 # that file for the Lua side.
 #
-#   sessionizer.sh --work-dir DIR [--current LABEL] [--exclude PATTERN]...
-#   sessionizer.sh --work-dir DIR [--current LABEL] [--exclude PATTERN]... --list
+#   sessionizer.sh --work-dir DIR [--depth N] ... [--exclude PATTERN]... [--current LABEL] [--list]
+#
+# --work-dir may be given more than once. --depth applies to the work dir
+# before it: with depth 0, the default, the work dir's subdirectories are the
+# projects; with depth N, the directories N levels below the work dir are
+# scanned for projects instead, so with depth 1 each subdirectory of each of
+# the work dir's subdirectories is a project.
+#
+# --exclude PATTERN leaves out directories whose name matches the glob PATTERN
+# (e.g. '*.worktree'), at every level. It can be given more than once.
 #
 # Basic behavior:
-# - Lists directories inside the work dir as options in a fuzzy picker (fzf)
+# - Lists project directories inside the work dirs as options in a fuzzy
+#   picker (fzf)
 # - Hands the chosen directory to Rex with `rex do sessionizer_go`, which
 #   creates or finds the session and asks the app to show it (this needs
 #   Remote Control on in Rex → Settings → Rex Server)
@@ -31,41 +40,39 @@
 # - When not in project2: project1, project2
 # - When in project2 or its subdirectories: project2-fe, project2-be, project1, project2
 #
-# --exclude PATTERN leaves out directories whose name matches the glob PATTERN
-# (e.g. '*.worktree'), at every level. It can be given more than once.
-#
 # --list prints the candidates in picker order, one absolute path per line,
 # and exits. The native picker (picker = "native" in init.lua) lists these in
 # Rex's command palette; it also helps with debugging.
 
 set -euo pipefail
 
-work_dir="$HOME/work"
+work_dirs=()
+depths=()
 current=""
 list_only=false
 excludes=()
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --work-dir) work_dir=$2; shift 2 ;;
+        --work-dir) work_dirs+=("${2%/}"); depths+=(0); shift 2 ;;
+        --depth)
+            if [[ ${#work_dirs[@]} -eq 0 ]]; then
+                echo "sessionizer: --depth must follow a --work-dir" >&2; exit 2
+            fi
+            if ! [[ $2 =~ ^[0-9]+$ ]]; then
+                echo "sessionizer: --depth takes a whole number, got: $2" >&2; exit 2
+            fi
+            depths[${#depths[@]}-1]=$2; shift 2 ;;
         --current)  current=$2;  shift 2 ;;
         --exclude)  excludes+=("$2"); shift 2 ;;
         --list)     list_only=true; shift ;;
         *) echo "sessionizer: unknown option: $1" >&2; exit 2 ;;
     esac
 done
-work_dir=${work_dir%/}
-
-# Functions
-has_only_directories() {
-    local dir=$1
-    # Count non-directory items *excluding* .DS_Store
-    local non_dirs
-    non_dirs=$(find "$dir" -mindepth 1 -maxdepth 1 ! -type d ! -name ".DS_Store" 2>/dev/null | wc -l)
-
-    # True if: no non-dir items AND at least one subdirectory exists
-    [[ $non_dirs -eq 0 ]] && [[ -n "$(subdirectories "$dir")" ]]
-}
+if [[ ${#work_dirs[@]} -eq 0 ]]; then
+    work_dirs=("$HOME/work")
+    depths=(0)
+fi
 
 # True if the directory's name matches an --exclude pattern.
 is_excluded() {
@@ -79,29 +86,73 @@ is_excluded() {
     return 1
 }
 
-# Subdirectories of a directory, sorted, without excluded ones.
+# The directories whose subdirectories are projects: each work dir, or with a
+# depth, the directories that many levels below it.
+roots=()
+for i in "${!work_dirs[@]}"; do
+    if [[ ${depths[i]} -eq 0 ]]; then
+        roots+=("${work_dirs[i]}")
+    else
+        while IFS= read -r root; do
+            is_excluded "$root" || roots+=("$root")
+        done < <({ find "${work_dirs[i]}" -mindepth "${depths[i]}" -maxdepth "${depths[i]}" -type d 2>/dev/null || true; } | sort -f)
+    fi
+done
+
+# Functions
+has_only_directories() {
+    local dir=$1
+    # Count non-directory items *excluding* .DS_Store
+    local non_dirs
+    non_dirs=$(find "$dir" -mindepth 1 -maxdepth 1 ! -type d ! -name ".DS_Store" 2>/dev/null | wc -l)
+
+    # True if: no non-dir items AND at least one subdirectory exists
+    [[ $non_dirs -eq 0 ]] && [[ -n "$(subdirectories "$dir")" ]]
+}
+
+# Subdirectories of a directory, sorted, without excluded ones. A work dir
+# that doesn't exist lists nothing, so the others still list.
 subdirectories() {
-    find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -f |
+    { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | sort -f |
         while IFS= read -r dir; do
             is_excluded "$dir" || echo "$dir"
         done
 }
 
-get_top_level_directories() {
-    subdirectories "$work_dir"
+# Bash 3.2, macOS's, treats an empty array as unset under set -u.
+all_roots() {
+    [[ ${#roots[@]} -gt 0 ]] && printf '%s\n' "${roots[@]}"
+    return 0
 }
 
-# The directory of the current session: the one (up to two levels deep) whose
-# name is the session's label.
+is_root() {
+    local root
+    while IFS= read -r root; do
+        [[ $root == "$1" ]] && return 0
+    done < <(all_roots)
+    return 1
+}
+
+get_top_level_directories() {
+    local root
+    while IFS= read -r root; do
+        subdirectories "$root"
+    done < <(all_roots)
+}
+
+# The directory of the current session: the first one (up to two levels below
+# a root) whose name is the session's label.
 find_current_directory() {
-    local label=$1
+    local label=$1 root dir
     [[ -z $label ]] && return 0
-    find "$work_dir" -mindepth 1 -maxdepth 2 -type d 2>/dev/null | while IFS= read -r dir; do
-        if [[ "$(basename "$dir")" == "$label" ]]; then
-            echo "$dir"
-            return
-        fi
-    done
+    while IFS= read -r root; do
+        while IFS= read -r dir; do
+            if [[ "$(basename "$dir")" == "$label" ]]; then
+                echo "$dir"
+                return
+            fi
+        done < <(find "$root" -mindepth 1 -maxdepth 2 -type d 2>/dev/null)
+    done < <(all_roots)
 }
 
 find_work_directories() {
@@ -121,8 +172,8 @@ find_work_directories() {
     if has_only_directories "$current_dir"; then
         # Show subdirectories of current directory
         context_dirs=$(subdirectories "$current_dir")
-    # Check if parent only has directories and parent is not work root
-    elif [[ "$parent_dir" != "$work_dir" ]] && has_only_directories "$parent_dir"; then
+    # Check if parent only has directories and parent is not a root
+    elif ! is_root "$parent_dir" && has_only_directories "$parent_dir"; then
         # Show sibling directories (including current)
         context_dirs=$(subdirectories "$parent_dir")
     fi
