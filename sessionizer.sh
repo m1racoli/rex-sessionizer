@@ -3,13 +3,16 @@
 # rex-sessionizer picker. Started by init.lua in a floating terminal; see
 # that file for the Lua side.
 #
-#   sessionizer.sh --work-dir DIR [--depth N] ... [--current LABEL] [--list]
+#   sessionizer.sh --work-dir DIR [--depth N] ... [--exclude PATTERN]... [--current LABEL] [--list]
 #
 # --work-dir may be given more than once. --depth applies to the work dir
 # before it: with depth 0, the default, the work dir's subdirectories are the
 # projects; with depth N, the directories N levels below the work dir are
 # scanned for projects instead, so with depth 1 each subdirectory of each of
 # the work dir's subdirectories is a project.
+#
+# --exclude PATTERN leaves out directories whose name matches the glob PATTERN
+# (e.g. '*.worktree'), at every level. It can be given more than once.
 #
 # Basic behavior:
 # - Lists project directories inside the work dirs as options in a fuzzy
@@ -47,6 +50,7 @@ work_dirs=()
 depths=()
 current=""
 list_only=false
+excludes=()
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -60,6 +64,7 @@ while [[ $# -gt 0 ]]; do
             fi
             depths[${#depths[@]}-1]=$2; shift 2 ;;
         --current)  current=$2;  shift 2 ;;
+        --exclude)  excludes+=("$2"); shift 2 ;;
         --list)     list_only=true; shift ;;
         *) echo "sessionizer: unknown option: $1" >&2; exit 2 ;;
     esac
@@ -69,6 +74,18 @@ if [[ ${#work_dirs[@]} -eq 0 ]]; then
     depths=(0)
 fi
 
+# True if the directory's name matches an --exclude pattern.
+is_excluded() {
+    local name pattern
+    name=$(basename "$1")
+    # The ${a[@]+...} form keeps bash 3.2 quiet about an empty array under set -u.
+    for pattern in ${excludes[@]+"${excludes[@]}"}; do
+        # shellcheck disable=SC2053 # the pattern is a glob on purpose
+        [[ $name == $pattern ]] && return 0
+    done
+    return 1
+}
+
 # The directories whose subdirectories are projects: each work dir, or with a
 # depth, the directories that many levels below it.
 roots=()
@@ -77,7 +94,7 @@ for i in "${!work_dirs[@]}"; do
         roots+=("${work_dirs[i]}")
     else
         while IFS= read -r root; do
-            roots+=("$root")
+            is_excluded "$root" || roots+=("$root")
         done < <({ find "${work_dirs[i]}" -mindepth "${depths[i]}" -maxdepth "${depths[i]}" -type d 2>/dev/null || true; } | sort -f)
     fi
 done
@@ -90,12 +107,16 @@ has_only_directories() {
     non_dirs=$(find "$dir" -mindepth 1 -maxdepth 1 ! -type d ! -name ".DS_Store" 2>/dev/null | wc -l)
 
     # True if: no non-dir items AND at least one subdirectory exists
-    [[ $non_dirs -eq 0 ]] && [[ -n "$(find "$dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ]]
+    [[ $non_dirs -eq 0 ]] && [[ -n "$(subdirectories "$dir")" ]]
 }
 
-# A work dir that doesn't exist lists nothing, so the others still list.
+# Subdirectories of a directory, sorted, without excluded ones. A work dir
+# that doesn't exist lists nothing, so the others still list.
 subdirectories() {
-    { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | sort -f
+    { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | sort -f |
+        while IFS= read -r dir; do
+            is_excluded "$dir" || echo "$dir"
+        done
 }
 
 # Bash 3.2, macOS's, treats an empty array as unset under set -u.

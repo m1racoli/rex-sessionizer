@@ -21,6 +21,8 @@ mkdir -p "$c/acme/site" "$c/acme/shop/shop-fe" "$c/acme/shop/shop-be" "$c/globex
 touch "$c/acme/README.md" "$c/globex/portal/index.html"
 
 failed=0
+# Extra script arguments for the next checks.
+extra=()
 
 # The work dir arguments of the checks below; set per group of checks.
 work_args=(--work-dir "$w")
@@ -31,7 +33,7 @@ check() {
     shift 2
     local expected got
     expected=$(printf '%s\n' "$@")
-    got=$("$script" "${work_args[@]}" --current "$current" --list | sed -e "s|^$w/||" -e "s|^$tmp/||")
+    got=$("$script" "${work_args[@]}" --current "$current" ${extra[@]+"${extra[@]}"} --list | sed -e "s|^$w/||" -e "s|^$tmp/||")
     # sed indents every line of the lists below, not just the first.
     # shellcheck disable=SC2001
     if [[ $got == "$expected" ]]; then
@@ -75,5 +77,15 @@ for bad in "--work-dir $w --depth x" "--depth 1"; do
         echo "ok   rejects: $bad"
     fi
 done
+
+# Excluded directories, at the top level, nested, and as a depth-1 group.
+mkdir -p "$w/zeta.worktree" "$w/project2/project2-fe.worktree" "$w/old" "$c/initech.worktree/app"
+extra=(--exclude '*.worktree' --exclude old)
+work_args=(--work-dir "$w")
+check "excludes by pattern"       ""          project1 project2 zeta
+check "excludes nested"           project2    project2/project2-be project2/project2-fe project1 zeta project2
+work_args=(--work-dir "$c" --depth 1)
+check "excludes a depth-1 group"  "" \
+    clients/acme/shop clients/acme/site clients/globex/notes clients/globex/portal
 
 exit $failed

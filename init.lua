@@ -58,6 +58,9 @@ M.options = {
   layout = nil,
   -- The picker script. Defaults to sessionizer.sh beside this file.
   script = nil,
+  -- Glob patterns for directory names to leave out of the picker, at every
+  -- level: a string or a list, e.g. { "*.worktree", "archive" }.
+  exclude = {},
 }
 
 local SHELL = "com.superlogical.terminal.shell"
@@ -236,6 +239,10 @@ end
 local function script_command(rest)
   local argv = { M.options.script }
   for _, a in ipairs(work_dir_args()) do argv[#argv + 1] = a end
+  for _, pattern in ipairs(M.options.exclude) do
+    argv[#argv + 1] = "--exclude"
+    argv[#argv + 1] = pattern
+  end
   for _, a in ipairs(rest) do argv[#argv + 1] = a end
   return argv
 end
@@ -417,6 +424,8 @@ function M.setup(opts)
       warn("ignoring unknown option " .. tostring(k))
     elseif k == "picker" and not PICKERS[v] then
       warn('ignoring option picker: expected "native" or "float", got ' .. tostring(v))
+    elseif k == "exclude" and type(v) ~= "table" and type(v) ~= "string" then
+      warn("ignoring option exclude: expected a pattern or a list of patterns, got " .. type(v))
     else
       M.options[k] = v
     end
@@ -441,6 +450,7 @@ function M.setup(opts)
   if #work_dirs == 0 then work_dirs = { { path = M.options.work_dir, depth = 0 } } end
   M.options.work_dirs = work_dirs
   M.options.work_dir  = work_dirs[1].path
+  if type(M.options.exclude) == "string" then M.options.exclude = { M.options.exclude } end
   M.options.script   = expand_home(M.options.script or (module_dir() .. "/sessionizer.sh"))
 
   rex.action{
